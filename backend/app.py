@@ -5951,6 +5951,7 @@ def export_final_marks():
             for s_idx, student in enumerate(students):
                 raw_usn = student.get("usn", "")
                 norm_usn = clean_usn(raw_usn)
+                student_name = str(student.get("name") or "").strip() or "N/A"
 
                 # Deduplication key: normalized USN if present, otherwise unique identifier per distinct student
                 if norm_usn and norm_usn != "N/A":
@@ -6004,6 +6005,7 @@ def export_final_marks():
 
                 if dedup_key not in dedup_records:
                     dedup_records[dedup_key] = {
+                        "Name": student_name,
                         "USN": display_usn,
                         "Marks": calculated_marks
                     }
@@ -6013,6 +6015,8 @@ def export_final_marks():
                     # Do NOT sum duplicate records or add the same final mark multiple times.
                     # Use authoritative final evaluation result if existing was un-evaluated ("N/A")
                     existing_entry = dedup_records[dedup_key]
+                    if existing_entry["Name"] == "N/A" and student_name != "N/A":
+                        existing_entry["Name"] = student_name
                     if existing_entry["Marks"] == "N/A" and calculated_marks != "N/A":
                         existing_entry["Marks"] = calculated_marks
 
@@ -6047,11 +6051,11 @@ def export_final_marks():
             ws = wb.active
             ws.title = "VTU Final Marks"
 
-            headers = ["USN", "Marks"]
+            headers = ["Name", "USN", "Final Marks"]
             ws.append(headers)
 
             for row in rows:
-                ws.append([row["USN"], row["Marks"]])
+                ws.append([row["Name"], row["USN"], row["Marks"]])
 
             output = io.BytesIO()
             wb.save(output)
@@ -6068,10 +6072,10 @@ def export_final_marks():
             import io
             import csv
             output = io.StringIO()
-            writer = csv.DictWriter(output, fieldnames=["USN", "Marks"])
+            writer = csv.DictWriter(output, fieldnames=["Name", "USN", "Final Marks"])
             writer.writeheader()
             for row in rows:
-                writer.writerow({"USN": row["USN"], "Marks": row["Marks"]})
+                writer.writerow({"Name": row["Name"], "USN": row["USN"], "Final Marks": row["Marks"]})
 
             response = app.response_class(
                 response=output.getvalue(),
