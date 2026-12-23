@@ -1675,6 +1675,7 @@
 
         abstractSections.forEach(sec => {
           let simVal = sec.similarity ?? 0;
+          if (String(sec.section || '').trim().toLowerCase() === 'abstract') return;
           let badgeBg = '#d1fae5';
           let badgeColor = '#065f46';
           let statusLabel = sec.status || 'Unique';
