@@ -356,12 +356,12 @@
         renderPaperCards(data.papers || [], grid);
       } else {
         const errData = await res.json().catch(() => ({}));
-        grid.innerHTML = `<div class="rp-analysis-box" style="grid-column: 1/-1; text-align: center;"><p style="color: var(--status-danger);">${errData.error || "Failed to fetch paper recommendations."}</p></div>`;
+        grid.innerHTML = `<div class="rp-analysis-box" style="grid-column: 1/-1; text-align: center;"><p style="color: var(--status-danger); margin-bottom: 0.75rem;">${escapeHtml(errData.error || "Failed to fetch paper recommendations.")}</p><button type="button" class="rp-btn-sm rp-btn-outline" onclick="autoFetchPapers()"><i class="fa-solid fa-rotate-right"></i> Retry</button></div>`;
       }
     } catch (e) {
       if (requestSequence !== projectLoadSequence) return;
       if (loading) loading.classList.add("rp-hidden");
-      grid.innerHTML = `<div class="rp-analysis-box" style="grid-column: 1/-1; text-align: center;"><p style="color: var(--status-danger);">${e.message}</p></div>`;
+      grid.innerHTML = `<div class="rp-analysis-box" style="grid-column: 1/-1; text-align: center;"><p style="color: var(--status-danger); margin-bottom: 0.75rem;">${escapeHtml(e.message)}</p><button type="button" class="rp-btn-sm rp-btn-outline" onclick="autoFetchPapers()"><i class="fa-solid fa-rotate-right"></i> Retry</button></div>`;
     }
   }
 
@@ -419,13 +419,6 @@
 
       const actions = document.createElement("div");
       actions.className = "rp-paper-actions";
-
-      const btnAi = document.createElement("button");
-      btnAi.type = "button";
-      btnAi.className = "rp-btn-sm rp-btn-outline";
-      btnAi.innerHTML = `<i class="fa-solid fa-brain"></i> AI Analysis`;
-      btnAi.onclick = () => showAlignmentModal(p);
-      actions.appendChild(btnAi);
 
       if (p.pdf_url) {
         const linkPdf = document.createElement("a");
@@ -814,6 +807,12 @@
     const formData = new FormData();
     formData.append("file", file);
 
+    const select = document.getElementById("facultyTeamSelect");
+    const selectedTeam = (select && select.value) || (currentTeamData && currentTeamData.team_name) || "";
+    if (selectedTeam) {
+      formData.append("team_name", selectedTeam);
+    }
+
     const token = getToken();
     try {
       const res = await fetch("/api/research/upload-paper", {
@@ -877,8 +876,6 @@
   window.returnFromResearchPapers = returnFromResearchPapers;
   window.switchResearchTab = switchResearchTab;
   window.autoFetchPapers = autoFetchPapers;
-  window.showAlignmentModal = showAlignmentModal;
-  window.closeAlignmentModal = closeAlignmentModal;
   window.closeFacultyModal = closeFacultyModal;
   window.submitFacultyReview = submitFacultyReview;
   window.handleFileSelected = handleFileSelected;

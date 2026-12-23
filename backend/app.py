@@ -9704,42 +9704,98 @@ def reconstruct_openalex_abstract(inverted_index):
     words_positions.sort(key=lambda x: x[0])
     return " ".join([w[1] for w in words_positions])
 
-def search_openalex_papers_internal(query_keywords, max_results=10):
+def search_openalex_papers_internal(query_keywords, max_results=10, project_title="", raise_on_error=False):
+    import time
+
     if isinstance(query_keywords, list):
-        query_str = " ".join(query_keywords[:5])
+        kw_list = [str(k).strip() for k in query_keywords if str(k).strip()]
     else:
-        query_str = str(query_keywords)
+        kw_list = [str(query_keywords).strip()] if str(query_keywords).strip() else []
 
-    if not query_str.strip():
-        query_str = "computer science machine learning"
+    # Build prioritized search queries from project title and extracted keywords
+    candidate_queries = []
+    clean_title = re.sub(r'[^a-zA-Z0-9\s\-]', ' ', str(project_title or "")).strip()
+    if clean_title and len(clean_title) >= 4:
+        candidate_queries.append(clean_title)
+    if kw_list:
+        candidate_queries.append(" ".join(kw_list[:4]))
+        if len(kw_list) > 2:
+            candidate_queries.append(" ".join(kw_list[:2]))
+    if not candidate_queries:
+        candidate_queries.append("computer science machine learning")
 
-    try:
-        url = "https://api.openalex.org/works"
+    url = "https://api.openalex.org/works"
+    headers = {
+        "User-Agent": "StudentProjectMgmt/1.0 (mailto:student_project_mgmt@example.com)"
+    }
+
+    last_error = None
+    seen_ids = set()
+    seen_titles = set()
+    papers = []
+
+    for q_str in candidate_queries:
+        if len(papers) >= max_results:
+            break
         params = {
-            "search": query_str,
+            "search": q_str,
             "per-page": max_results * 2,
             "sort": "relevance_score:desc"
         }
-        headers = {
-            "User-Agent": "StudentProjectMgmt/1.0 (mailto:student_project_mgmt@example.com)"
-        }
-        res = requests.get(url, params=params, headers=headers, timeout=12)
-        if res.status_code != 200:
-            print(f"OpenAlex status code {res.status_code}: {res.text}")
-            return []
 
-        data = res.json()
-        results = data.get("results", [])
-        papers = []
+        res = None
+        for attempt in range(2):
+            try:
+                res = requests.get(url, params=params, headers=headers, timeout=12)
+                if res.status_code == 429:
+                    last_error = "OpenAlex rate limit exceeded (429). Please try again shortly."
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                break
+            except requests.exceptions.Timeout:
+                last_error = "OpenAlex API request timed out."
+                res = None
+            except requests.exceptions.RequestException as e:
+                last_error = f"Network error querying OpenAlex API: {e}"
+                res = None
+                break
+
+        if res is None:
+            continue
+        if res.status_code != 200:
+            last_error = f"OpenAlex returned HTTP {res.status_code}"
+            print(f"OpenAlex status code {res.status_code}: {res.text[:200]}")
+            continue
+
+        try:
+            data = res.json()
+            results = data.get("results", [])
+            if not isinstance(results, list):
+                last_error = "Malformed OpenAlex response format."
+                continue
+        except Exception as e:
+            last_error = f"Invalid JSON from OpenAlex: {e}"
+            continue
 
         for item in results:
-            title = item.get("display_name") or item.get("title") or "Untitled Paper"
+            if not isinstance(item, dict):
+                continue
+            title = (item.get("display_name") or item.get("title") or "").strip()
+            if not title:
+                continue
+            norm_title = re.sub(r'\s+', ' ', title.lower())
+            paper_id = str(item.get("id", "")).split("/")[-1] or f"oa_{len(papers)+1}"
+
+            if paper_id in seen_ids or norm_title in seen_titles:
+                continue
+            seen_ids.add(paper_id)
+            seen_titles.add(norm_title)
+
             year = item.get("publication_year") or "N/A"
             cited_by = item.get("cited_by_count", 0)
 
-            # Authors
             authorships = item.get("authorships", [])
-            authors = [a.get("author", {}).get("display_name", "") for a in authorships if a.get("author", {}).get("display_name")]
+            authors = [a.get("author", {}).get("display_name", "") for a in authorships if isinstance(a, dict) and isinstance(a.get("author"), dict) and a.get("author", {}).get("display_name")]
             author_str = ", ".join(authors[:4]) if authors else "Unknown Authors"
             if len(authors) > 4:
                 author_str += " et al."
@@ -9747,14 +9803,12 @@ def search_openalex_papers_internal(query_keywords, max_results=10):
             abstract = reconstruct_openalex_abstract(item.get("abstract_inverted_index"))
 
             concepts = item.get("concepts", [])
-            keywords = [c.get("display_name", "") for c in concepts if c.get("display_name") and c.get("score", 0) > 0.25][:6]
+            keywords = [c.get("display_name", "") for c in concepts if isinstance(c, dict) and c.get("display_name") and c.get("score", 0) > 0.25][:6]
 
-            oa_info = item.get("open_access", {})
+            oa_info = item.get("open_access", {}) or {}
             is_oa = oa_info.get("is_oa", False)
             oa_url = oa_info.get("oa_url") or item.get("doi") or item.get("id") or ""
             pdf_url = oa_url if ("pdf" in str(oa_url).lower() or str(oa_url).endswith(".pdf")) else oa_url
-
-            paper_id = str(item.get("id", "")).split("/")[-1] or f"oa_{len(papers)+1}"
 
             papers.append({
                 "paper_id": paper_id,
@@ -9772,10 +9826,16 @@ def search_openalex_papers_internal(query_keywords, max_results=10):
             if len(papers) >= max_results:
                 break
 
-        return papers
-    except Exception as e:
-        print(f"Error querying OpenAlex API: {e}")
-        return []
+        if papers:
+            # Found relevant papers on this query tier; no need for broader fallback
+            break
+
+    if not papers and last_error:
+        print(f"OpenAlex fetch failed: {last_error}")
+        if raise_on_error:
+            raise RuntimeError(last_error)
+
+    return papers
 
 def call_gemini_generic_prompt(prompt_text):
     if not GEMINI_API_KEY:
@@ -10083,6 +10143,17 @@ def research_team_error_response(error):
     raise error
 
 
+_RESEARCH_FETCH_LOCKS = {}
+_RESEARCH_LOCKS_GUARD = threading.Lock()
+
+def _get_research_fetch_lock(team_name, project_title):
+    key = f"{str(team_name).strip().lower()}::{str(project_title).strip().lower()}"
+    with _RESEARCH_LOCKS_GUARD:
+        if key not in _RESEARCH_FETCH_LOCKS:
+            _RESEARCH_FETCH_LOCKS[key] = threading.Lock()
+        return _RESEARCH_FETCH_LOCKS[key]
+
+
 @app.route('/api/research/recommendations', methods=['POST', 'GET'])
 def get_research_paper_recommendations():
     try:
@@ -10103,29 +10174,100 @@ def get_research_paper_recommendations():
         if not project_idea:
             return jsonify({"error": "No project details found for this team"}), 404
 
-        # Extract search keywords using rule-based NLP (No Gemini for queries)
-        extracted_keywords = extract_project_keywords_direct(project_idea)
-        
-        # Query OpenAlex API
-        raw_papers = search_openalex_papers_internal(extracted_keywords, max_results=10)
+        canonical_team = team.get("team_name")
+        team_id = str(team.get("_id", ""))
+        project_title = str(project_idea.get("title") or project_idea.get("project_title") or "Untitled Project").strip()
+        project_id = str(project_idea.get("_id") or project_idea.get("project_id") or "")
 
-        formatted_papers = []
-        for paper in raw_papers:
-            rel_info = compute_paper_relevance(project_idea, paper)
-            paper["relevance_percentage"] = rel_info.get("overall_related_percentage", 75)
-            paper["confidence_score"] = rel_info.get("confidence_score", 85)
-            paper["ai_analysis"] = rel_info
-            formatted_papers.append(paper)
+        # 1. Check MongoDB for previously saved papers for this team & project
+        saved_rec = db.research_recommendations.find_one(
+            {"team_name": canonical_team, "project_title": project_title},
+            {"_id": 0}
+        )
+        if saved_rec and isinstance(saved_rec.get("papers"), list) and len(saved_rec["papers"]) > 0:
+            return jsonify({
+                "team_name": canonical_team,
+                "project_title": project_title,
+                "extracted_keywords": saved_rec.get("extracted_keywords", []),
+                "papers": saved_rec["papers"],
+                "from_cache": True,
+                "fetched_at": saved_rec.get("fetched_at")
+            }), 200
 
-        # Sort by relevance percentage
-        formatted_papers.sort(key=lambda x: x.get("relevance_percentage", 0), reverse=True)
+        # 2. Prevent concurrent duplicate OpenAlex requests for the same team & project
+        fetch_lock = _get_research_fetch_lock(canonical_team, project_title)
+        with fetch_lock:
+            # Double-check MongoDB inside lock in case another request just populated it
+            saved_rec = db.research_recommendations.find_one(
+                {"team_name": canonical_team, "project_title": project_title},
+                {"_id": 0}
+            )
+            if saved_rec and isinstance(saved_rec.get("papers"), list) and len(saved_rec["papers"]) > 0:
+                return jsonify({
+                    "team_name": canonical_team,
+                    "project_title": project_title,
+                    "extracted_keywords": saved_rec.get("extracted_keywords", []),
+                    "papers": saved_rec["papers"],
+                    "from_cache": True,
+                    "fetched_at": saved_rec.get("fetched_at")
+                }), 200
 
-        return jsonify({
-            "team_name": team.get("team_name"),
-            "project_title": project_idea.get("title", "Untitled Project"),
-            "extracted_keywords": extracted_keywords,
-            "papers": formatted_papers
-        }), 200
+            # Extract search keywords using rule-based NLP
+            extracted_keywords = extract_project_keywords_direct(project_idea)
+
+            # Query OpenAlex API
+            try:
+                raw_papers = search_openalex_papers_internal(
+                    extracted_keywords,
+                    max_results=10,
+                    project_title=project_title,
+                    raise_on_error=True
+                )
+            except RuntimeError as oa_err:
+                return jsonify({"error": f"Unable to fetch research papers right now: {str(oa_err)}"}), 502
+
+            formatted_papers = []
+            seen_ids = set()
+            for paper in raw_papers:
+                pid = paper.get("paper_id")
+                if pid and pid in seen_ids:
+                    continue
+                if pid:
+                    seen_ids.add(pid)
+                rel_info = compute_paper_relevance(project_idea, paper)
+                paper["relevance_percentage"] = rel_info.get("overall_related_percentage", 75)
+                paper["confidence_score"] = rel_info.get("confidence_score", 85)
+                formatted_papers.append(paper)
+
+            formatted_papers.sort(key=lambda x: x.get("relevance_percentage", 0), reverse=True)
+
+            # 3. Only save to MongoDB if valid papers were actually fetched
+            fetched_at = datetime.now(timezone.utc).isoformat()
+            if formatted_papers:
+                db.research_recommendations.update_one(
+                    {"team_name": canonical_team, "project_title": project_title},
+                    {
+                        "$set": {
+                            "team_name": canonical_team,
+                            "team_id": team_id,
+                            "project_id": project_id,
+                            "project_title": project_title,
+                            "extracted_keywords": extracted_keywords,
+                            "papers": formatted_papers,
+                            "fetched_at": fetched_at
+                        }
+                    },
+                    upsert=True
+                )
+
+            return jsonify({
+                "team_name": canonical_team,
+                "project_title": project_title,
+                "extracted_keywords": extracted_keywords,
+                "papers": formatted_papers,
+                "from_cache": False,
+                "fetched_at": fetched_at
+            }), 200
 
     except jwt.ExpiredSignatureError:
         return jsonify({"error": "Token expired"}), 401
